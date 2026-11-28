@@ -765,7 +765,7 @@ def run(nick, horizon="D", dry_run=False, force=False):
 # ────────────────────────────────────────────────────────────────────────────
 SIMUL_ACCT       = "SIMUL"          # trading_trail_simul.acct_no
 SIMUL_DLY_ACCT   = "74346047"       # dly_*_simul 의 acct (실제 값에 맞게 조정)
-TOTAL_INVEST_BASE = 25_000_000      # 전체투자금 기준 (원)
+TOTAL_INVEST_BASE = 20_000_000      # 전체투자금 기준 (원)
 
 def simulate_rebalance(sim_date, horizon="D", strength_mode="neutral",
                        dly_acct=SIMUL_DLY_ACCT):
