@@ -25,7 +25,7 @@ SIMUL_TABLE       = "public.trading_trail_simul"
 SIMUL_ACCT        = "SIMUL"
 SIMUL_DLY_ACCT    = "74346047"         # dly_*_simul 의 acct
 API_NICK          = "phills2"          # 시장 데이터(분봉·일봉) 조회에만 사용하는 계좌
-TOTAL_INVEST_BASE = 25_000_000         # 전체투자금 기준 (원)
+TOTAL_INVEST_BASE = 20_000_000         # 전체투자금 기준 (원)
 # 시장비율 리밸런싱(kis_market_ratio_rebalance.py simulate_rebalance 복제) 튜닝 포인트
 TOP_CUT      = 70    # sell_priority(100 - strength) 이 값 이상이면 종목당 전량 매도 허용, 아니면 일 최대 70%
 PER_NAME_CAP = 0.5    # 종목당 1일 최대 매도 비중 (평가금액 대비)
