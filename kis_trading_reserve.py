@@ -9,6 +9,10 @@ kis_trading_reserve.py
     시장가 예약(주문가 0)은 가격범위 체크 대상이 아니므로 스킵.
 
   15:55 실행 (mode="1555")
+    먼저 계좌의 미처리 매도 예약주문을 조회해 stockBalance_stock_balance 의
+    reserve_price/reserve_qty/reserve_date 를 실제 예약 내용으로 현행화한다.
+    (예약이 없는 종목의 DB 값은 아래 신규 등록 대상이므로 지우지 않는다.)
+    이후
     stockBalance_stock_balance 에 reserve_price/reserve_qty/reserve_date 가
     설정된 종목 중, 실제 계좌에 매도 예약주문(미취소)이 존재하지 않는 종목에
     대해서만 해당 값 그대로 예약매도 주문을 신규 등록한다(이미 있으면 중복 등록 안 함).
@@ -345,13 +349,76 @@ def cancel_out_of_range_reserves(nick, ac, conn):
         send_telegram(token, chat_id, f"📊 [{nick}] 가격이탈 예약취소 {cancel_cnt}건 처리")
 
 
+def sync_reserve_info(nick, acct_no, output, conn):
+    """계좌의 미처리 매도 예약주문 내용으로 reserve_price/qty/date 현행화. 변경 종목 수 반환.
+
+    - 조회 결과에는 당일 이미 주문으로 나간 건(prcs_rslt='처리', odno 있음)도 섞여 있어
+      취소·처리 건을 제외한 '미처리' 건만 기준으로 삼는다(이전 예약가로 덮어쓰기 방지).
+    - 같은 종목에 미처리 예약이 여러 건이면 컬럼에 1건만 담을 수 있으므로
+      가장 나중에 접수된 건을 저장한다(reservebot.py 등록 시 동작과 동일).
+    - 예약주문이 없는 종목의 DB 값은 신규 등록 대상이므로 건드리지 않는다.
+    """
+    latest = {}
+    for r in output or []:
+        if r['sll_buy_dvsn_cd'] != '01' or r['cncl_ord_dt'] != "" or r['odno'] != "":
+            continue
+        key = (r['rsvn_ord_rcit_dt'], int(r['rsvn_ord_seq']))
+        prev = latest.get(r['pdno'])
+        if prev:
+            print(f"  ⚠️ [{nick}] {r['pdno']} 미처리 매도예약 복수 존재 → 최근 접수 건으로 현행화")
+        if not prev or key > prev[0]:
+            latest[r['pdno']] = (key, r)
+
+    changed = 0
+    cur = conn.cursor()
+    try:
+        for code, (_, r) in latest.items():
+            vals = (int(r['ord_rsvn_unpr']), int(r['ord_rsvn_qty']), r['rsvn_end_dt'])
+            cur.execute("""
+                UPDATE "stockBalance_stock_balance"
+                SET reserve_price = %s, reserve_qty = %s, reserve_date = %s
+                WHERE acct_no = %s AND code = %s AND proc_yn = 'Y' AND COALESCE(eval_sum, 0) > 0
+                  AND (reserve_price, reserve_qty, reserve_date) IS DISTINCT FROM (%s, %s, %s)
+            """, vals + (str(acct_no), code) + vals)
+            if cur.rowcount > 0:
+                changed += 1
+                print(f"  🔄 [{nick}] {r.get('kor_item_shtn_name', code)}[{code}] 예약정보 현행화 "
+                      f"{vals[1]:,}주 @ {vals[0]:,}원 종료일:{vals[2]}")
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        cur.close()
+    return changed
+
+
 def register_missing_reserves(nick, ac, conn):
-    """15:55 — reserve_price/qty/date 는 있는데 실제 매도 예약주문이 없는 종목 신규 등록."""
+    """15:55 — 예약정보 현행화 후, reserve_price/qty/date 는 있는데 실제 매도 예약주문이 없는 종목 신규 등록."""
     acct_no      = ac['acct_no']
     access_token = ac['access_token']
     app_key      = ac['app_key']
     app_secret   = ac['app_secret']
     token, chat_id = ac['bot_token2'], ac['chat_id']
+
+    reserve_strt_dt, reserve_end_dt = _reserve_scan_range(conn)
+    try:
+        output = order_reserve_complete(access_token, app_key, app_secret,
+                                         reserve_strt_dt, reserve_end_dt, str(acct_no), "")
+    except Exception as e:
+        print(f"[{nick}] 예약주문 조회 오류: {e}")
+        send_telegram(token, chat_id, f"⚠️ [{nick}] 예약주문 조회 오류\n{e}")
+        return
+
+    # 신규 등록 대상 조회 전에 실제 예약 내용으로 DB 먼저 현행화
+    try:
+        sync_cnt = sync_reserve_info(nick, acct_no, output, conn)
+        print(f"[{nick}] 예약정보 현행화: {sync_cnt}건")
+        if sync_cnt:
+            send_telegram(token, chat_id, f"🔄 [{nick}] 예약정보 현행화 {sync_cnt}건")
+    except Exception as e:
+        print(f"[{nick}] 예약정보 현행화 오류: {e}")
+        send_telegram(token, chat_id, f"⚠️ [{nick}] 예약정보 현행화 오류\n{e}")
 
     cur = conn.cursor()
     cur.execute("""
@@ -366,15 +433,6 @@ def register_missing_reserves(nick, ac, conn):
     cur.close()
     if not rows:
         print(f"[{nick}] 예약등록 대상(reserve_price/qty/date) 없음")
-        return
-
-    reserve_strt_dt, reserve_end_dt = _reserve_scan_range(conn)
-    try:
-        output = order_reserve_complete(access_token, app_key, app_secret,
-                                         reserve_strt_dt, reserve_end_dt, str(acct_no), "")
-    except Exception as e:
-        print(f"[{nick}] 예약주문 조회 오류: {e}")
-        send_telegram(token, chat_id, f"⚠️ [{nick}] 예약주문 조회 오류\n{e}")
         return
 
     df = pd.DataFrame(output) if output else pd.DataFrame(columns=['pdno', 'sll_buy_dvsn_cd', 'cncl_ord_dt'])
